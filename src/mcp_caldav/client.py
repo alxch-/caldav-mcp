@@ -572,8 +572,32 @@ END:VCALENDAR"""
             if end_date is None:
                 end_date = start_date + timedelta(days=7)
 
-            # Search for events
-            events = calendar.date_search(start=start_date, end=end_date)
+            from caldav.lib.error import ReportError
+
+            try:
+                events = calendar.date_search(start=start_date, end=end_date)
+            except ReportError as exc:
+                # caldav 1.x puts the HTTP status line and body in ReportError.url.
+                status_line, _, body = (exc.url or "").partition("\n\n")
+                if (
+                    status_line.split(" ", 1)[0] != "500"
+                    or r"Sabre\VObject\ParseException" not in body
+                    or "parser only supports VCARD and VCALENDAR" not in body
+                ):
+                    raise
+
+                # Some SabreDAV servers reject calendar-data/expand. Keep the
+                # same VEVENT time filter, then expand each full resource locally.
+                events = []
+                for event in calendar.date_search(
+                    start=start_date, end=end_date, expand=False
+                ):
+                    if any(
+                        {"RRULE", "RDATE", "EXRULE", "EXDATE"}.intersection(component)
+                        for component in event.icalendar_instance.walk("VEVENT")
+                    ):
+                        event.expand_rrule(start_date, end_date)
+                    events.extend(event.split_expanded())
 
             result: list[EventRecord] = []
             for event in events:
